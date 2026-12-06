@@ -2,7 +2,7 @@
 
 Dashboard interactivo en Streamlit que comunica los resultados del análisis exploratorio de datos (EDA) del registro de sismos del Servicio Geológico de Estados Unidos (USGS).
 
-**Dashboard publicado:** [URL_DE_STREAMLIT]
+**Dashboard publicado:** https://dashboard-sismos-unad.streamlit.app/
 
 ## Descripción del proyecto
 
