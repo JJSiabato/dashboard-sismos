@@ -24,7 +24,12 @@ TIPOS_ES = {"Earthquake": "Sismo natural", "Nuclear Explosion": "Explosión nucl
 # ----------------------------------------------------------------------
 # Carga y preparación de datos
 # ----------------------------------------------------------------------
-@st.cache_data
+def miles(n):
+    # Separador de miles con espacio (23 412) para no confundirlo con el punto decimal (5.88)
+    return f"{n:,}".replace(",", " ")
+
+
+@st.cache_data(show_spinner="Cargando datos...")
 def cargar_datos():
     df = pd.read_csv(Path(__file__).parent / "database.csv")
     df["Date"] = pd.to_datetime(df["Date"], format="mixed", utc=True, errors="coerce")
@@ -50,21 +55,25 @@ with st.sidebar:
     st.header("Filtros")
     st.caption("Todos los gráficos y cifras se actualizan con estos filtros.")
 
+    n_por_tipo = df["Tipo de evento"].value_counts()
     tipos = st.multiselect("Tipo de evento", options=list(TIPOS_ES.values()),
-                           default=list(TIPOS_ES.values()))
+                           default=list(TIPOS_ES.values()),
+                           format_func=lambda t: f"{t} ({miles(int(n_por_tipo.get(t, 0)))})")
     clases = st.multiselect("Profundidad del sismo", options=CLASES, default=CLASES,
                             help="Superficial: 0-70 km · Intermedio: 70-300 km · Profundo: 300-700 km")
-    mag_min, mag_max = st.slider("Rango de magnitud", min_value=5.5, max_value=9.1,
-                                 value=(5.5, 9.1), step=0.1)
-    anio_min, anio_max = st.slider("Rango de años", min_value=1965, max_value=2016,
-                                   value=(1965, 2016))
+    m_lo, m_hi = float(df["Magnitude"].min()), float(df["Magnitude"].max())
+    mag_min, mag_max = st.slider("Rango de magnitud", min_value=m_lo, max_value=m_hi,
+                                 value=(m_lo, m_hi), step=0.1, format="%.1f")
+    a_lo, a_hi = int(df["Año"].min()), int(df["Año"].max())
+    anio_min, anio_max = st.slider("Rango de años", min_value=a_lo, max_value=a_hi,
+                                   value=(a_lo, a_hi))
 
 filtro = (df["Tipo de evento"].isin(tipos)
           & df["Clase de profundidad"].isin(clases)
           & df["Magnitude"].between(mag_min, mag_max)
           & df["Año"].between(anio_min, anio_max))
 dff = df[filtro]
-st.sidebar.info(f"Mostrando **{len(dff):,}** de {len(df):,} sismos".replace(",", "."))
+st.sidebar.info(f"Mostrando **{miles(len(dff))}** de {miles(len(df))} sismos")
 
 # ----------------------------------------------------------------------
 # Encabezado
@@ -89,13 +98,15 @@ tab_exp, tab_vis, tab_est, tab_hal = st.tabs(
 with tab_exp:
     st.subheader("Cifras clave según los filtros")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Número de sismos", f"{len(dff):,}".replace(",", "."))
+    c1.metric("Número de sismos", miles(len(dff)))
     c2.metric("Magnitud promedio", f"{dff['Magnitude'].mean():.2f}")
     c3.metric("Desviación estándar de la magnitud", f"{dff['Magnitude'].std():.2f}",
               help="Indica qué tanto se alejan las magnitudes del promedio: entre más pequeña, "
                    "más parecidos son los sismos entre sí.")
     c4.metric("Profundidad típica (mediana)", f"{dff['Depth'].median():.0f} km",
               help="La mitad de los sismos ocurre a menos de esta profundidad.")
+    st.caption("Para dimensionar la magnitud: cada punto más en la escala equivale a unas 32 veces más "
+               "energía liberada. Un sismo de magnitud 7 libera unas 32 veces más energía que uno de 6.")
 
     st.subheader("Tabla de datos filtrados")
     columnas = ["Date", "Latitude", "Longitude", "Depth", "Magnitude", "Magnitude Type",
@@ -155,18 +166,16 @@ with tab_vis:
     plt.close(fig)
 
     st.subheader("¿Dónde ocurren?")
-    fig, ax = plt.subplots(figsize=(12, 6))
-    sns.scatterplot(data=dff.sort_values("Magnitude"), x="Longitude", y="Latitude",
-                    hue="Clase de profundidad", hue_order=CLASES, palette=COLORES,
-                    size="Magnitude", sizes=(4, 200), alpha=0.6, edgecolor=None, ax=ax)
-    ax.set_xlim(-180, 180)
-    ax.set_ylim(-90, 90)
-    ax.set_title("Ubicación de los sismos: color = profundidad, tamaño = magnitud")
-    ax.set_xlabel("Longitud (°)")
-    ax.set_ylabel("Latitud (°)")
-    ax.legend(bbox_to_anchor=(1.01, 1), loc="upper left", title="Profundidad / Magnitud")
-    st.pyplot(fig)
-    plt.close(fig)
+    # Mapa real (con costas y países) en lugar del diagrama longitud-latitud de la Tarea 3.
+    # Se mantiene la misma lectura: color = clase de profundidad, tamaño = magnitud.
+    color_hex = dict(zip(CLASES, [c + "aa" for c in COLORES]))
+    mapa = dff[["Latitude", "Longitude", "Magnitude", "Clase de profundidad"]].sort_values("Magnitude")
+    mapa = mapa.assign(color=mapa["Clase de profundidad"].map(color_hex).astype(str),
+                       tamano=(mapa["Magnitude"] - 5) ** 2 * 15000)
+    st.map(mapa, latitude="Latitude", longitude="Longitude", color="color", size="tamano")
+    st.caption("Cada círculo es un sismo; entre más grande, mayor magnitud. Color según la profundidad: "
+               "naranja = superficial, verde = intermedio, azul oscuro = profundo. "
+               "Puede acercar el mapa, por ejemplo, a Colombia.")
 
     st.subheader("Distribución de la profundidad y valores extremos")
     fig, ax = plt.subplots(figsize=(12, 3))
@@ -181,9 +190,12 @@ with tab_vis:
 # ----------------------------------------------------------------------
 with tab_est:
     st.subheader("¿Una explosión nuclear se puede distinguir de un sismo por su magnitud?")
+    mag_tipo = df.groupby("Type")["Magnitude"].mean()
+    prof_tipo = df.groupby("Type")["Depth"].mean()
     st.markdown(
-        "En la Tarea 3 comparé la magnitud promedio de los **sismos naturales** (5.88) con la de las "
-        "**explosiones nucleares** de prueba (5.85) usando una prueba estadística (prueba t). "
+        f"En la Tarea 3 comparé la magnitud promedio de los **sismos naturales** "
+        f"({mag_tipo['Earthquake']:.2f}) con la de las **explosiones nucleares** de prueba "
+        f"({mag_tipo['Nuclear Explosion']:.2f}) usando una prueba estadística (prueba t). "
         "La pregunta era: ¿esa pequeña diferencia es real o es casualidad?"
     )
 
@@ -193,21 +205,28 @@ with tab_est:
     if len(sismos) >= 2 and len(nucleares) >= 2:
         t, p = stats.ttest_ind(sismos, nucleares, equal_var=False)
         e1, e2, e3 = st.columns(3)
-        e1.metric("Magnitud promedio - sismos", f"{sismos.mean():.2f}", f"{len(sismos):,} eventos".replace(",", "."), delta_color="off")
-        e2.metric("Magnitud promedio - explosiones nucleares", f"{nucleares.mean():.2f}", f"{len(nucleares)} eventos", delta_color="off")
-        e3.metric("Probabilidad de que sea casualidad (p)", f"{p:.3f}")
+        e1.metric("Magnitud promedio - sismos", f"{sismos.mean():.2f}",
+                  help=f"Calculada con {miles(len(sismos))} sismos naturales.")
+        e2.metric("Magnitud promedio - explosiones nucleares", f"{nucleares.mean():.2f}",
+                  help=f"Calculada con {miles(len(nucleares))} explosiones nucleares.")
+        e3.metric("Valor p", f"{p:.3f}",
+                  help="Indica qué tan frecuente sería ver una diferencia como esta si en realidad "
+                       "los dos grupos tuvieran la misma magnitud promedio. Si es menor a 0.05, "
+                       "se considera que la diferencia es real.")
 
         if p >= 0.05:
-            st.success(
-                f"**Resultado: no hay una diferencia real.** Con los filtros actuales, la probabilidad de que "
-                f"la diferencia sea casualidad es de {p:.0%}, mayor que el 5 % que se usa como límite. "
-                "En la práctica, **la magnitud por sí sola no sirve para saber si un evento fue una "
-                "explosión nuclear o un sismo**."
+            st.info(
+                f"**Resultado: no hay evidencia de una diferencia real.** Si los sismos y las explosiones "
+                f"nucleares tuvieran en realidad la misma magnitud promedio, veríamos una diferencia como "
+                f"esta, o mayor, en cerca del {p:.0%} de los casos. Eso es bastante frecuente (el límite "
+                "que se usa es 5 %). En la práctica, **la magnitud por sí sola no sirve para saber si un "
+                "evento fue una explosión nuclear o un sismo**."
             )
         else:
             st.info(
-                f"**Con estos filtros sí aparece una diferencia** (probabilidad de casualidad de {p:.1%}, "
-                "menor al 5 %). Ojo: con el dataset completo la diferencia no es significativa, así que "
+                f"**Con estos filtros sí aparece una diferencia** (valor p de {p:.3f}, menor a 0.05): "
+                "una diferencia así sería poco frecuente si los dos grupos tuvieran la misma magnitud "
+                "promedio. Ojo: con el dataset completo la diferencia no es significativa, así que "
                 "este resultado depende de los filtros elegidos."
             )
 
@@ -225,7 +244,8 @@ with tab_est:
 
     st.markdown(
         "**¿Qué las diferencia entonces?** La profundidad: las explosiones nucleares ocurren prácticamente "
-        "en la superficie (0.3 km en promedio), mientras que los sismos ocurren en promedio a 71 km."
+        f"en la superficie ({prof_tipo['Nuclear Explosion']:.1f} km en promedio), mientras que los sismos "
+        f"ocurren en promedio a {prof_tipo['Earthquake']:.0f} km."
     )
     with st.expander("Detalle técnico de la prueba"):
         st.markdown(
@@ -249,23 +269,23 @@ with tab_hal:
 
     st.subheader("¿Qué encontré?")
     st.markdown(
-        "1. **La mayoría de los sismos fuertes son poco profundos.** 8 de cada 10 se originan a menos de "
+        "1. **La mayoría de los sismos fuertes son superficiales.** 8 de cada 10 se originan a menos de "
         "70 km bajo la superficie, y estos son los que más se sienten y más daño pueden causar.\n"
         "2. **Ocurren casi siempre en los mismos lugares:** en los bordes de las placas tectónicas, "
         "sobre todo alrededor del océano Pacífico. Colombia está en una de estas zonas.\n"
         "3. **Los terremotos muy grandes son pocos pero constantes:** cada año hay en promedio unos "
         "14 sismos de magnitud 7 o más, y esa cifra no ha cambiado en 50 años.\n"
         "4. **Hoy se registran más sismos que antes**, pero no porque la Tierra tiemble más: los equipos "
-        "de medición mejoraron y ahora detectan sismos moderados que antes pasaban desapercibidos."
+        "de medición mejoraron y ahora detectan sismos moderados que antes no se podían registrar."
     )
 
     g1, g2 = st.columns(2)
     with g1:
         fig, ax = plt.subplots(figsize=(6, 4))
         conteo = df["Clase de profundidad"].value_counts().reindex(CLASES)
-        ax.bar(["Poco profundos\n(0-70 km)", "Intermedios\n(70-300 km)", "Muy profundos\n(300-700 km)"],
+        ax.bar(["Superficiales\n(0-70 km)", "Intermedios\n(70-300 km)", "Profundos\n(300-700 km)"],
                conteo / len(df) * 100, color=COLORES)
-        ax.set_title("8 de cada 10 sismos fuertes son poco profundos")
+        ax.set_title("8 de cada 10 sismos fuertes son superficiales")
         ax.set_ylabel("Porcentaje de sismos (%)")
         for i, v in enumerate(conteo / len(df) * 100):
             ax.text(i, v + 1, f"{v:.0f} %", ha="center")
@@ -285,7 +305,7 @@ with tab_hal:
 
     st.subheader("¿Qué significa?")
     st.markdown(
-        "- El peligro principal está en los sismos poco profundos cerca de zonas pobladas.\n"
+        "- El peligro principal está en los sismos superficiales cerca de zonas pobladas.\n"
         "- Las zonas de riesgo son predecibles: los sismos fuertes se repiten en las mismas regiones.\n"
         "- Comparar épocas con este registro puede engañar: más sismos registrados no significa más "
         "actividad sísmica.\n"
